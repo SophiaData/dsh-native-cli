@@ -4,9 +4,9 @@ on:
   push:
     tags:
       - 'native-cli-v*'
-  workflow_dispatch:
 
 permissions:
+  actions: read
   contents: read
   id-token: write
 
@@ -20,6 +20,35 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Verify tag points to the current main commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin main:refs/remotes/origin/main
+          main_sha="$(git rev-parse refs/remotes/origin/main)"
+          if [ "$main_sha" != "$GITHUB_SHA" ]; then
+            echo "::error::Release tag $GITHUB_REF_NAME points to $GITHUB_SHA, but current origin/main is $main_sha."
+            exit 1
+          fi
+          echo "Release tag $GITHUB_REF_NAME points to current main $GITHUB_SHA."
+
+      - name: Require successful CI for the tagged main commit
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          runs="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --commit "$GITHUB_SHA" --branch main --limit 30 --json databaseId,headSha,headBranch,event,status,conclusion,url)"
+          if ! jq -e --arg sha "$GITHUB_SHA" 'any(.[]; .headSha == $sha and .event == "push" and .headBranch == "main" and .status == "completed" and .conclusion == "success")' <<<"$runs" >/dev/null; then
+            echo "CI runs for $GITHUB_SHA on main:"
+            jq -r '.[] | "\(.databaseId) \(.event) \(.status)/\(.conclusion) \(.url)"' <<<"$runs"
+            echo "::error::A completed successful CI push run on main is required for $GITHUB_SHA before publishing."
+            exit 1
+          fi
+          echo "Found successful CI push run on main for $GITHUB_SHA."
 
       - uses: pnpm/action-setup@v6
         with:
@@ -71,19 +100,27 @@ jobs:
       - name: Verify exact npm package allowlist and bundle syntax
         run: pnpm run pack:verify
 
-      - name: Publish to npm with repository token, or stage with OIDC when no token is configured
+      - name: Require npm publishing token
+        shell: bash
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${NPM_TOKEN:-}" ]; then
+            echo "::error::Repository secret NPM_TOKEN is required for npm publication."
+            exit 1
+          fi
+          echo "Repository secret NPM_TOKEN is configured."
+
+      - name: Publish to npm with repository token and provenance
         shell: bash
         env:
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           set -euo pipefail
           tag="${{ steps.verify.outputs.dist_tag }}"
-          if [ -n "${NPM_TOKEN:-}" ]; then
-            npmrc="${RUNNER_TEMP}/npm-publish.npmrc"
-            umask 077
-            printf 'registry=https://registry.npmjs.org/\n//registry.npmjs.org/:_authToken=%s\n' "$NPM_TOKEN" > "$npmrc"
-            export NPM_CONFIG_USERCONFIG="$npmrc"
-            pnpm dlx npm@11.15.0 publish --access public --provenance --tag "$tag" --registry https://registry.npmjs.org/
-          else
-            pnpm dlx npm@11.15.0 stage publish --access public --provenance --tag "$tag" --registry https://registry.npmjs.org/
-          fi
+          npmrc="${RUNNER_TEMP}/npm-publish.npmrc"
+          umask 077
+          printf 'registry=https://registry.npmjs.org/\n//registry.npmjs.org/:_authToken=%s\n' "$NPM_TOKEN" > "$npmrc"
+          export NPM_CONFIG_USERCONFIG="$npmrc"
+          pnpm dlx npm@11.15.0 publish --access public --provenance --tag "$tag" --registry https://registry.npmjs.org/

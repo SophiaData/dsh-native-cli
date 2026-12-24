@@ -68,6 +68,11 @@ describe('native package allowlist contract', () => {
     expect(patch).toMatch(/- insert:\s*\n\s*- id: dsh-native-cli\s*\n\s*name: '@sophiadata-ai\/dsh-native-cli'\s*\n\s*config: \{\}/)
   })
 
+  it('retains the original license attribution and credits standalone contributors', () => {
+    const license = readFileSync(new URL('../LICENSE', import.meta.url), 'utf8')
+    expect(license).toContain('Copyright (c) 2026 dsh-claude contributors and dsh-native-cli contributors')
+  })
+
   it('rejects raw duplicate keys and escape-spelled keys that decode to the same name', () => {
     for (const raw of [
       '{"main":"./lib/index.mjs","main":"./lib/other.mjs"}',
