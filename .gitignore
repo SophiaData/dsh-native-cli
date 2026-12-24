@@ -1,0 +1,9 @@
+node_modules/
+dist/
+coverage/
+dist-pack/
+*.tgz
+.DS_Store
+.idea/
+.vscode/
+terminal-*.xml
