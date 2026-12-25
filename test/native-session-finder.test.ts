@@ -7,6 +7,7 @@ import {
   hiddenNativeSessions, nativeSessionLabel, nativeSessionMeta, NativeSessionFinder,
 } from '../src/native-session-finder.js'
 
+vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
 const roots: Array<ReturnType<typeof createRoot>> = []
 afterEach(async () => {
   for (const root of roots.splice(0)) await act(async () => root.unmount())
@@ -56,7 +57,7 @@ describe('hidden native terminal sessions', () => {
       { sessionId: 'session-claude', preset: 'claude', cwd: 'E:\\work\\project-a', updatedAt },
       { sessionId: 'session-codex', preset: 'codex', cwd: 'E:\\dev-day', updatedAt },
     ])
-    expect(hiddenNativeSessions(state, ['session-claude', 'session-codex'])).toEqual([])
+    expect(hiddenNativeSessions(state, ['session-claude', 'session-codex', 'session-archived-native'])).toEqual([])
     expect(hiddenNativeSessions(undefined as any)).toEqual([])
   })
 
