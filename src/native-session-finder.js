@@ -62,17 +62,63 @@ export function nativeSessionMeta(row, now = Date.now()) {
   return parts.join(' · ')
 }
 
+/**
+ * The sidebar footer is a shared lane: this package is not its only occupant.
+ * Measure the actual host row before asking for a labelled seat, matching the
+ * documented footer capacity rule (112px of label per seat, 4px between seats,
+ * 16px inset; at most two labelled seats). Otherwise keep a compact icon seat.
+ */
+function measureFooterLane(entry, view) {
+  if (!entry || typeof view?.getComputedStyle !== 'function') return null
+  let node = entry
+  while (node && node.parentElement) {
+    const row = node.parentElement
+    const style = view.getComputedStyle(row)
+    if (style.display === 'contents') { node = row; continue }
+    if (style.display !== 'flex' && style.display !== 'inline-flex') {
+      if (row.children.length === 1) { node = row; continue }
+      return null
+    }
+    const facts = {
+      row, lane: String(style.flexDirection ?? '').startsWith('row'), wrapped: style.flexWrap !== 'nowrap',
+      count: 1, rowWidth: Number(row.clientWidth) || 0,
+    }
+    if (!facts.lane) return facts
+    const collect = container => {
+      for (const child of Array.from(container.children ?? [])) {
+        const childStyle = view.getComputedStyle(child)
+        if (childStyle.display === 'contents') { collect(child); continue }
+        if (child === node || child.contains?.(entry)) continue
+        const rect = typeof child.getBoundingClientRect === 'function' ? child.getBoundingClientRect() : null
+        if (childStyle.position !== 'fixed' && childStyle.position !== 'absolute'
+          && rect && rect.width > 0 && rect.height > 0) facts.count += 1
+      }
+    }
+    collect(row)
+    return facts
+  }
+  return null
+}
+
+export function nativeFooterForm(facts, wide) {
+  if (!wide) return 'icon'
+  if (!facts || !facts.lane || facts.wrapped) return 'label'
+  if (facts.count > 2) return 'icon'
+  return facts.rowWidth >= facts.count * 112 + (facts.count - 1) * 4 + 16 ? 'label' : 'icon'
+}
+
 const css = `
-.dsh-ncsf { position: relative; flex: none; display: flex; align-items: center; width: 100%; height: 42px; margin: 8px 0 0; box-sizing: border-box; }
-.dsh-ncsf[data-wide='false'] { width: 36px; height: 36px; margin: 0; }
-.dsh-ncsf-trigger { display: inline-flex; align-items: center; gap: 8px; width: calc(100% + 4px); height: 42px; margin: 0 -2px; padding: 0 10px 0 8px; border: 0; border-radius: 12px; background: transparent; color: var(--dsw-alias-label-primary, #111827); font: inherit; font-size: 14px; text-align: left; cursor: pointer; overflow: hidden; }
+.dsh-ncsf { position: relative; flex: none; display: block; box-sizing: border-box; width: 36px; min-width: 36px; height: 36px; margin: 4px 2px; }
+.dsh-ncsf[data-form='label'] { flex: 0 1 auto; width: fit-content; min-width: 36px; max-width: 100%; height: 42px; }
+.dsh-ncsf-trigger { box-sizing: border-box; display: flex; align-items: center; justify-content: center; gap: 0; width: 36px; height: 36px; margin: 0; padding: 0; border: 0; border-radius: var(--dsw-radius-md, 12px); background: transparent; color: var(--dsw-alias-label-primary, #111827); font: inherit; font-size: 14px; line-height: 22px; text-align: start; cursor: pointer; overflow: visible; }
+.dsh-ncsf[data-form='label'] .dsh-ncsf-trigger { width: auto; max-width: 100%; min-width: 36px; height: 42px; justify-content: flex-start; gap: var(--dsh-sidebar-label-gap, 6px); padding: 0 calc(var(--dsh-sidebar-row-padding, 12px) - var(--dsh-sidebar-paint-inset, 3px)); border-inline: var(--dsh-sidebar-paint-inset, 3px) solid transparent; background-clip: padding-box; overflow: hidden; }
 .dsh-ncsf-trigger:hover, .dsh-ncsf-trigger[aria-expanded='true'] { background: var(--dsw-alias-interactive-bg-hover, rgba(15, 23, 42, .06)); }
 .dsh-ncsf-trigger:focus-visible, .dsh-ncsf-open:focus-visible { outline: 2px solid var(--dsw-alias-label-secondary, #5b6575); outline-offset: -2px; }
-.dsh-ncsf[data-wide='false'] .dsh-ncsf-trigger { position: relative; justify-content: center; gap: 0; width: 36px; height: 36px; margin: 0; padding: 0; border-radius: 50%; }
 .dsh-ncsf-icon { flex: none; display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; }
+.dsh-ncsf[data-form='label'] .dsh-ncsf-icon { width: 16px; height: 16px; }
 .dsh-ncsf-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dsh-ncsf-count { flex: none; color: var(--dsw-alias-label-tertiary, #87909e); font-size: 12px; line-height: 16px; font-variant-numeric: tabular-nums; }
-.dsh-ncsf[data-wide='false'] .dsh-ncsf-count { position: absolute; top: -3px; right: -3px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--dsw-alias-button-elevated-fill, #fff); box-sizing: border-box; font-size: 10px; line-height: 16px; text-align: center; }
+.dsh-ncsf[data-form='icon'] .dsh-ncsf-count { position: absolute; top: -4px; right: -4px; min-width: 15px; height: 15px; padding: 0 3px; border-radius: 8px; background: var(--dsw-alias-button-elevated-fill, #fff); box-sizing: border-box; font-size: 10px; line-height: 15px; text-align: center; pointer-events: none; }
 .dsh-ncsf-panel { position: fixed; isolation: isolate; z-index: 30; width: 336px; max-width: calc(100vw - 24px); max-height: 60vh; overflow-y: auto; padding: 8px; box-sizing: border-box; border: 1px solid var(--dsw-alias-border-l1, transparent); border-radius: 12px; background: var(--dsw-specific-menu, var(--dsw-alias-bg-layer-1, #fff)); color: var(--dsw-alias-label-primary, #111827); box-shadow: var(--dsw-elevation-prominent, 0 8px 28px rgba(0, 0, 0, .18)); font-family: inherit; font-size: 13px; }
 .dsh-ncsf-title { margin: 6px 8px 2px; font-size: 14px; font-weight: 500; line-height: 20px; }
 .dsh-ncsf-note { margin: 0 8px 6px; color: var(--dsw-alias-label-tertiary, #87909e); font-size: 11.5px; line-height: 17px; white-space: normal; }
@@ -127,8 +173,10 @@ export function NativeSessionFinder({ wide = true, sessions, inventory, workspac
   const [open, setOpen] = React.useState(false)
   const [anchor, setAnchor] = React.useState(undefined)
   const [error, setError] = React.useState('')
+  const [form, setForm] = React.useState(wide ? 'label' : 'icon')
   const rootRef = React.useRef(null)
   const triggerRef = React.useRef(null)
+  const panelRef = React.useRef(null)
   const [viewport, setViewport] = React.useState(() => ({
     width: typeof window === 'undefined' ? 0 : window.innerWidth,
     height: typeof window === 'undefined' ? 0 : window.innerHeight,
@@ -141,10 +189,41 @@ export function NativeSessionFinder({ wide = true, sessions, inventory, workspac
     return () => window.removeEventListener('resize', resized)
   }, [])
   React.useLayoutEffect(() => {
+    if (typeof window === 'undefined') return
+    const facts = measureFooterLane(rootRef.current, window)
+    const sync = () => {
+      const next = nativeFooterForm(measureFooterLane(rootRef.current, window), wide)
+      setForm(previous => previous === next ? previous : next)
+    }
+    sync()
+    const row = facts?.row ?? null
+    let resizeObserver
+    let mutationObserver
+    if (typeof globalThis.ResizeObserver === 'function' && rootRef.current) {
+      resizeObserver = new globalThis.ResizeObserver(sync)
+      resizeObserver.observe(rootRef.current)
+      if (row) resizeObserver.observe(row)
+    }
+    if (typeof globalThis.MutationObserver === 'function' && row) {
+      mutationObserver = new globalThis.MutationObserver(sync)
+      mutationObserver.observe(row, { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'class', 'hidden'] })
+    }
+    window.addEventListener('resize', sync)
+    return () => {
+      window.removeEventListener('resize', sync)
+      resizeObserver?.disconnect()
+      mutationObserver?.disconnect()
+    }
+  }, [wide, hidden.length])
+  React.useLayoutEffect(() => {
     if (!open) return
     const rect = rootRef.current?.getBoundingClientRect?.()
     if (rect) setAnchor({ left: Math.max(8, rect.left), bottom: viewport.height - rect.top + 8 })
   }, [open, viewport])
+  React.useEffect(() => {
+    if (!open || !anchor) return
+    panelRef.current?.querySelector?.('button[data-native-cli-session-id]')?.focus?.()
+  }, [open, anchor])
   React.useEffect(() => {
     if (hidden.length === 0) setOpen(false)
   }, [hidden.length])
@@ -178,12 +257,13 @@ export function NativeSessionFinder({ wide = true, sessions, inventory, workspac
     }
   }
   const terminals = Array.isArray(inventorySnapshot?.rows) ? inventorySnapshot.rows : EMPTY
+  const labelForm = form === 'label'
   return h('div', { ref: rootRef, className: 'dsh-ncsf', 'data-native-cli-session-finder': true,
-    'data-wide': wide ? 'true' : 'false' },
-  open && anchor && h('section', { className: 'dsh-ncsf-panel', id: panelId, role: 'dialog', 'aria-label': '原生终端会话',
+    'data-wide': wide ? 'true' : 'false', 'data-form': form },
+  open && anchor && h('section', { ref: panelRef, className: 'dsh-ncsf-panel', id: panelId, role: 'dialog', 'aria-label': '原生终端会话',
     'data-native-cli-finder-panel': true, style: { left: `${anchor.left}px`, bottom: `${anchor.bottom}px` } },
   h('div', { className: 'dsh-ncsf-title' }, '原生终端会话'),
-  h('p', { className: 'dsh-ncsf-note' }, '重开会回到该会话；终端已结束时，会重新启动本机 CLI。CLI 自己的历史仍由 CLI 保存。'),
+  h('p', { className: 'dsh-ncsf-note' }, '重开会回到该会话；终端已结束时，会重新启动本机 CLI。CLI 自己的历史仍由各 CLI 自己管理。'),
   error && h('p', { className: 'dsh-ncsf-error', role: 'alert', 'data-native-cli-finder-error': true }, error),
   h('ul', { className: 'dsh-ncsf-list' }, hidden.map(row => {
     const terminal = terminals.find(item => item?.sessionId === row.sessionId)
@@ -199,8 +279,9 @@ export function NativeSessionFinder({ wide = true, sessions, inventory, workspac
   }))),
   h('button', { ref: triggerRef, type: 'button', className: 'dsh-ncsf-trigger', 'data-native-cli-finder-trigger': true,
     'aria-expanded': open, 'aria-controls': panelId,
+    ...(labelForm ? {} : { title: '原生终端会话 · 点击找回' }),
     'aria-label': `原生终端会话，${hidden.length} 个待找回`, onClick: () => { setError(''); setOpen(value => !value) } },
-  h('span', { className: 'dsh-ncsf-icon' }, h(TerminalIcon, { size: wide ? 16 : 18 })),
-  wide && h('span', { className: 'dsh-ncsf-label' }, '原生终端会话'),
+  h('span', { className: 'dsh-ncsf-icon' }, h(TerminalIcon, { size: labelForm ? 16 : 18 })),
+  labelForm && h('span', { className: 'dsh-ncsf-label' }, '原生终端会话'),
   h('span', { className: 'dsh-ncsf-count', 'aria-hidden': true }, String(hidden.length))))
 }

@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client'
 import { act } from 'react-dom/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
-  hiddenNativeSessions, nativeSessionLabel, nativeSessionMeta, NativeSessionFinder,
+  hiddenNativeSessions, nativeFooterForm, nativeSessionLabel, nativeSessionMeta, NativeSessionFinder,
 } from '../src/native-session-finder.js'
 
 vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
@@ -70,6 +70,18 @@ describe('hidden native terminal sessions', () => {
     expect(nativeSessionMeta({ preset: 'claude', cwd: '/home/work/project-b/', updatedAt: previousDay }, updatedAt))
       .toBe('project-b · 12-24 09:05')
   })
+
+  it('uses a labelled footer seat only when the shared row has room for every label', () => {
+    expect(nativeFooterForm(null, true)).toBe('label')
+    expect(nativeFooterForm(null, false)).toBe('icon')
+    expect(nativeFooterForm({ lane: false, wrapped: false, count: 3, rowWidth: 248 }, true)).toBe('label')
+    expect(nativeFooterForm({ lane: true, wrapped: true, count: 3, rowWidth: 248 }, true)).toBe('label')
+    expect(nativeFooterForm({ lane: true, wrapped: false, count: 1, rowWidth: 248 }, true)).toBe('label')
+    expect(nativeFooterForm({ lane: true, wrapped: false, count: 2, rowWidth: 248 }, true)).toBe('label')
+    expect(nativeFooterForm({ lane: true, wrapped: false, count: 2, rowWidth: 243 }, true)).toBe('icon')
+    expect(nativeFooterForm({ lane: true, wrapped: false, count: 3, rowWidth: 360 }, true)).toBe('icon')
+    expect(nativeFooterForm({ lane: true, wrapped: false, count: 1, rowWidth: 248 }, false)).toBe('icon')
+  })
 })
 
 async function mountFinder(overrides: Record<string, unknown> = {}, rows: any[] = []) {
@@ -115,6 +127,7 @@ describe('official sidebar footer native session finder', () => {
     const trigger = container.querySelector('[data-native-cli-finder-trigger]') as HTMLButtonElement
     expect(trigger.getAttribute('aria-label')).toBe('原生终端会话，2 个待找回')
     expect(trigger.textContent).toContain('原生终端会话')
+    expect(container.querySelector('[data-native-cli-session-finder]')?.getAttribute('data-form')).toBe('label')
     expect(container.querySelector('[data-native-cli-finder-panel]')).toBeNull()
     expect(refresh).not.toHaveBeenCalled()
     await act(async () => { trigger.click(); await Promise.resolve() })
@@ -122,7 +135,7 @@ describe('official sidebar footer native session finder', () => {
     expect(panel.getAttribute('role')).toBe('dialog')
     expect(trigger.getAttribute('aria-expanded')).toBe('true')
     expect(refresh).toHaveBeenCalledTimes(1)
-    expect(panel.textContent).toContain('CLI 自己的历史仍由 CLI 保存')
+    expect(panel.textContent).toContain('CLI 自己的历史仍由各 CLI 自己管理')
     const rows = [...panel.querySelectorAll('button[data-native-cli-session-id]')] as HTMLButtonElement[]
     expect(rows).toHaveLength(2)
     expect(rows[0].getAttribute('data-native-cli-session-id')).toBe('session-claude')
@@ -142,7 +155,9 @@ describe('official sidebar footer native session finder', () => {
     const { container, openSession, refresh } = await mountFinder({ wide: false })
     const trigger = container.querySelector('[data-native-cli-finder-trigger]') as HTMLButtonElement
     expect(container.querySelector('[data-native-cli-session-finder]')?.getAttribute('data-wide')).toBe('false')
+    expect(container.querySelector('[data-native-cli-session-finder]')?.getAttribute('data-form')).toBe('icon')
     expect(container.querySelector('.dsh-ncsf-label')).toBeNull()
+    expect(trigger.getAttribute('title')).toContain('点击找回')
     await act(async () => { trigger.click(); await Promise.resolve() })
     expect(container.querySelector('[data-native-cli-finder-panel]')).not.toBeNull()
     await act(async () => {
