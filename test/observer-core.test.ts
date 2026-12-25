@@ -22,7 +22,7 @@ it('observes the original terminal through list/stream only and never exposes te
   const resize = vi.fn(() => { throw new Error('observer must not resize') })
   const close = vi.fn(() => { throw new Error('observer must not close') })
   const observer = nativeObserverState({ transport: { list, stream, launch, input, resize, close }, row })
-  expect(Object.keys(observer).sort()).toEqual(['dispose', 'getSnapshot', 'readOutput', 'refresh', 'subscribe'])
+  expect(Object.keys(observer).sort()).toEqual(['dispose', 'getSnapshot', 'readOutput', 'refresh', 'subscribe', 'subscribeOutput'])
   expect(Object.isFrozen(observer)).toBe(true)
   expect(observer.getSnapshot()).toMatchObject({ phase: 'idle', text: '', outputRevision: 0 })
   const notified = vi.fn()

@@ -6,6 +6,10 @@ export const presets = Object.freeze([
   { id: 'claude', name: 'Claude' }, { id: 'codex', name: 'Codex' }, { id: 'agy', name: 'Agy' },
 ])
 
+/** Normal per-key writes stay tiny. Only a backlog formed behind an in-flight
+ *  RPC is appended, and never past the transport's UTF-16 string budget. */
+export const NATIVE_INPUT_BATCH_CHARS = 64 * 1024
+
 /** Read-only encoder for a browser's native screen buffer. This does not
  *  execute escape sequences or claim semantic terminal state. Host owns PTY. */
 export function decodeTerminalText(base64) {
@@ -153,9 +157,9 @@ export function nativePanelState({ transport, sessionId }) {
   let clearPending = false
   let launchPending = false
   let operation = 0
-  let inputQueue = Promise.resolve()
+  let inputBatches = []
   let inputEpoch = 0
-  let inputPending = false
+  let inputRunning = false
   let resizeQueue = Promise.resolve()
   let resizeEpoch = 0
   let resizePending = false
@@ -163,6 +167,7 @@ export function nativePanelState({ transport, sessionId }) {
   let finishAfterDispose
   const snapshot = { phase: 'idle', preset: null, text: '', renderEpoch: 0, outputRevision: 0, exitCode: null, error: null, snapshotBytes: 0, inputPaused: false, inputError: null, cols: null, rows: null, resizeError: null }
   const listeners = new Set()
+  const outputListeners = new Set()
   let publishedSnapshot = snapshot
   const publish = () => {
     // React's useSyncExternalStore compares snapshot identity. Mutating the
@@ -171,14 +176,25 @@ export function nativePanelState({ transport, sessionId }) {
     publishedSnapshot = { ...snapshot }
     for (const listener of listeners) listener()
   }
+  const publishOutput = () => {
+    publishedSnapshot = { ...snapshot }
+    if (outputListeners.size) {
+      for (const listener of [...outputListeners]) listener()
+    } else {
+      // Keep direct view consumers working when no xterm pull-subscriber exists.
+      for (const listener of [...listeners]) listener()
+    }
+  }
   const fail = (error) => {
     snapshot.error = error instanceof Error ? error.message : String(error)
     publish()
   }
   const resetInputQueue = () => {
     inputEpoch++
-    inputQueue = Promise.resolve()
-    inputPending = false
+    inputRunning = false
+    const abandoned = inputBatches
+    inputBatches = []
+    for (const batch of abandoned) for (const settle of batch.waiters) settle()
   }
   const clearInputFailure = () => {
     snapshot.inputPaused = false
@@ -351,7 +367,8 @@ export function nativePanelState({ transport, sessionId }) {
           snapshot.resizeError = null
         } else return false
       } catch (error) { return invalidFrame(new Error('原生终端返回了无效输出块', { cause: error })) }
-      publish()
+      if (payload.type === 'chunk') publishOutput()
+      else publish()
       return terminal
     }
     try {
@@ -386,6 +403,13 @@ export function nativePanelState({ transport, sessionId }) {
     subscribe(listener) {
       listeners.add(listener)
       return () => { listeners.delete(listener) }
+    },
+    /** High-frequency byte notifications for the emulator pull loop. These do
+     *  not pass through React's external-store snapshot. */
+    subscribeOutput(listener) {
+      if (disposed || typeof listener !== 'function') return () => {}
+      outputListeners.add(listener)
+      return () => { outputListeners.delete(listener) }
     },
     /** Pull renderer input from this attachment's replay window, not from
      *  snapshot.text (which other consumers may still bound at 262144 chars).
@@ -495,39 +519,55 @@ export function nativePanelState({ transport, sessionId }) {
         finishAfterDispose = undefined
       }
     },
-    async input(text) {
-      if (disposed || !active || snapshot.phase !== 'running' || snapshot.inputPaused) return
-      if (typeof text !== 'string') throw new Error('终端输入必须是文本')
-      if (clearPending) throw new Error('等待终端回收确认期间不能发送输入')
+    input(text) {
+      if (disposed || !active || snapshot.phase !== 'running' || snapshot.inputPaused) return Promise.resolve()
+      if (typeof text !== 'string') return Promise.reject(new TypeError('终端输入必须是文本'))
+      if (clearPending) return Promise.reject(new Error('等待终端回收确认期间不能发送输入'))
       const target = active
       const op = operation
       const epoch = inputEpoch
-      // Key events are separate RPCs. Keep them in browser order, while a new
-      // operation starts a fresh queue so a stalled old write cannot block a
-      // replacement terminal. Old queued writes become inert when they run.
-      const pump = async () => {
-        if (disposed || epoch !== inputEpoch || op !== operation || active !== target || clearPending || snapshot.inputPaused || snapshot.phase !== 'running') return
-        try { await call('input', { id: target.id, text }) } catch (e) {
-          // An old send must not paint an error over a closed, replaced, or
-          // unconfirmed newer terminal state.
-          if (!disposed && epoch === inputEpoch && op === operation && active === target && snapshot.phase === 'running') {
-            // Do not deliver later queued keys after an earlier write failed.
-            // Input stays paused until an explicit Host check clears it; new
-            // operations already get a fresh queue/epoch.
-            resetInputQueue()
-            snapshot.inputPaused = true
-            snapshot.inputError = e instanceof Error ? e.message : String(e)
-            publish()
-          }
+      // The first key starts immediately. Keys produced while an RPC is in
+      // flight join one ordered backlog batch, so a burst costs one round trip
+      // instead of one per character. A new operation resets the epoch and
+      // settles abandoned promises without sending their bytes.
+      return new Promise(resolve => {
+        const last = inputBatches[inputBatches.length - 1]
+        if (last && last.text.length + text.length <= NATIVE_INPUT_BATCH_CHARS) {
+          last.text += text
+          last.waiters.push(resolve)
+        } else {
+          inputBatches.push({ text, waiters: [resolve] })
         }
-      }
-      let current
-      if (inputPending) current = inputQueue.then(pump)
-      else { inputPending = true; current = pump() }
-      inputQueue = current
-      const settled = () => { if (inputQueue === current) inputPending = false }
-      void current.then(settled, settled)
-      return current
+        if (inputRunning) return
+        inputRunning = true
+        void (async () => {
+          try {
+            while (!disposed && epoch === inputEpoch && op === operation && active === target
+              && !clearPending && !snapshot.inputPaused && snapshot.phase === 'running') {
+              const batch = inputBatches.shift()
+              if (!batch) break
+              try {
+                await call('input', { id: target.id, text: batch.text })
+              } catch (e) {
+                // An old send must not paint an error over a closed, replaced,
+                // or unconfirmed newer terminal state. Later queued keys are
+                // abandoned; input stays paused until explicit Host confirmation.
+                if (!disposed && epoch === inputEpoch && op === operation && active === target && snapshot.phase === 'running') {
+                  resetInputQueue()
+                  snapshot.inputPaused = true
+                  snapshot.inputError = e instanceof Error ? e.message : String(e)
+                  publish()
+                }
+                return
+              } finally {
+                for (const settle of batch.waiters) settle()
+              }
+            }
+          } finally {
+            if (epoch === inputEpoch && op === operation && active === target) inputRunning = false
+          }
+        })()
+      })
     },
     async resumeInput() {
       if (disposed || !active || snapshot.phase !== 'running' || !snapshot.inputPaused) return false
@@ -637,7 +677,9 @@ export function nativePanelState({ transport, sessionId }) {
       if (disposed) return afterDispose ?? Promise.resolve()
       disposed = true
       stopObservation()
+      resetInputQueue()
       listeners.clear()
+      outputListeners.clear()
       // Awaiting this only waits for a late launch's Host close attempt. It is
       // not proof that native teardown finished; inspect phase/error for that
       // attempt's outcome.

@@ -291,6 +291,8 @@ function NativeScreen({ view, epoch, revision, cols, rows, screenApiRef, onNotic
     const disposeApi = (old) => {
       if (!old || old.disposed) return
       old.disposed = true
+      old.offOutput?.()
+      old.offOutput = undefined
       if (screenApiRef.current === old) screenApiRef.current = null
       old.terminal.dispose()
     }
@@ -335,6 +337,9 @@ function NativeScreen({ view, epoch, revision, cols, rows, screenApiRef, onNotic
       current = target
       screenApiRef.current = target
       pump(target, true)
+      if (typeof view.subscribeOutput === 'function') {
+        target.offOutput = view.subscribeOutput(() => pump(target, false))
+      }
     }
     const pump = (target, initial) => {
       if (target.disposed || target.writing || screenApiRef.current !== target) return
@@ -367,7 +372,7 @@ function NativeScreen({ view, epoch, revision, cols, rows, screenApiRef, onNotic
       disposeApi(current)
     }
   }, [view, epoch, screenApiRef, onNotice, onClipboardNotice, onFindRequested, interactive])
-  React.useEffect(() => {
+      React.useEffect(() => {
     const api = screenApiRef.current
     if (!api?.sync || api.disposed || api.source !== view || api.epoch !== epoch) return
     api.sync()

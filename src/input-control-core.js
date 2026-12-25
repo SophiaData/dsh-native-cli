@@ -26,6 +26,7 @@ export function nativeInputControlState({ transport, row }) {
   return Object.freeze({
     getSnapshot: () => source.getSnapshot(),
     subscribe: listener => disposed ? () => {} : source.subscribe(listener),
+    subscribeOutput: listener => disposed ? () => {} : source.subscribeOutput(listener),
     readOutput: (epoch, offset) => disposed ? undefined : source.readOutput(epoch, offset),
     refresh: () => disposed ? Promise.resolve() : source.refresh(),
     input: text => disposed ? Promise.resolve() : source.input(text),

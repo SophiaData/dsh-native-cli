@@ -17,7 +17,7 @@ it('sends only original-target text, displays replay, and keeps launch/resize/cl
   const resize = vi.fn(() => { throw new Error('input control must not resize') })
   const close = vi.fn(() => { throw new Error('input control must not close') })
   const control = nativeInputControlState({ transport: { list, stream, input, launch, resize, close }, row })
-  expect(Object.keys(control).sort()).toEqual(['dispose', 'getSnapshot', 'input', 'readOutput', 'refresh', 'resumeInput', 'subscribe'])
+  expect(Object.keys(control).sort()).toEqual(['dispose', 'getSnapshot', 'input', 'readOutput', 'refresh', 'resumeInput', 'subscribe', 'subscribeOutput'])
   expect(Object.isFrozen(control)).toBe(true)
   expect(control.getSnapshot().phase).toBe('idle')
   await control.refresh()

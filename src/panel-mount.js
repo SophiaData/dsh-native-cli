@@ -49,6 +49,10 @@ export async function apply(ctx) {
           if (disposed || released || typeof listener !== 'function') return () => {}
           return source.subscribe(() => listener())
         },
+        subscribeOutput: listener => {
+          if (disposed || released || retired || invalidation.signal.aborted || typeof listener !== 'function') return () => {}
+          return source.subscribeOutput(listener)
+        },
         refresh: () => source.refresh(), launch: preset => source.launch(preset), input: text => source.input(text), resize: (cols, rows) => source.resize(cols, rows), resumeInput: () => source.resumeInput(), close: () => source.close(),
         dispose() { if (released) return; released = true; leases.delete(lease); release() },
       }

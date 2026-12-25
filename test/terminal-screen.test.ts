@@ -23,7 +23,7 @@ function installClipboard(clipboard: { writeText?: (text: string) => Promise<voi
   Object.defineProperty(navigator, 'clipboard', { configurable: true, value: clipboard })
 }
 
-function makeView() {
+function makeView(directOutput = false) {
   let log = ''
   let base = 0
   let state: any = {
@@ -31,8 +31,11 @@ function makeView() {
     error: null, inputPaused: false, inputError: null, resizeError: null, snapshotBytes: 0, exitCode: null,
   }
   const listeners = new Set<() => void>()
+  const outputListeners = new Set<() => void>()
+  const subscribedOutput = (listener: () => void) => { outputListeners.add(listener); return () => { outputListeners.delete(listener) } }
   const view = {
     subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener) } },
+    ...(directOutput ? { subscribeOutput: subscribedOutput } : {}),
     getSnapshot: () => state,
     readOutput(requestedEpoch: number, offset: number | null) {
       if (!Number.isInteger(requestedEpoch) || requestedEpoch !== state.renderEpoch) {
@@ -53,16 +56,21 @@ function makeView() {
       ...state, ...rest, text: (state.text + append).slice(-262144),
       outputRevision: state.outputRevision + (append || discard ? 1 : 0),
     }
-    await act(async () => { for (const listener of listeners) listener(); await tick(20) })
+    if (directOutput && (append || discard)) {
+      for (const listener of outputListeners) listener()
+      await tick(20)
+    } else {
+      await act(async () => { for (const listener of listeners) listener(); await tick(20) })
+    }
   }
   return { view, publish, state: () => state }
 }
 
-async function mountScreen(extraProps: Record<string, unknown> = {}) {
+async function mountScreen(extraProps: Record<string, unknown> = {}, options: { directOutput?: boolean } = {}) {
   host = document.createElement('div')
   document.body.appendChild(host)
   const root = createRoot(host)
-  const first = makeView()
+  const first = makeView(options.directOutput === true)
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   Object.defineProperty(window, 'matchMedia', { configurable: true, writable: true, value: vi.fn(() => ({
     matches: false, media: '', onchange: null, addListener() {}, removeListener() {}, addEventListener() {}, removeEventListener() {}, dispatchEvent() { return false },
@@ -857,4 +865,23 @@ it('opens local terminal search without PTY input and returns focus and typing t
   })
   await vi.waitFor(() => expect(view.input).toHaveBeenLastCalledWith('\r'))
   await act(async () => root.unmount())
+})
+
+it('renders direct output pulses in xterm without a React snapshot notification per chunk', async () => {
+  const { view, publish, root } = await mountScreen({ nativeSurface: true }, { directOutput: true })
+  const rows = () => [...host!.querySelectorAll('.xterm-rows>div')].map(row => row.textContent ?? '').join('\n')
+  const react = vi.fn()
+  const unsubscribe = view.subscribe(react)
+  try {
+    await publish({ append: '\x1b[2J\x1b[Hdirect-first' })
+    await publish({ append: '\r\ndirect-second' })
+    await vi.waitFor(() => expect(rows()).toContain('direct-second'), { timeout: 2500 })
+    expect(rows()).toContain('direct-first')
+    expect(react).not.toHaveBeenCalled()
+    await publish({ inputPaused: true })
+    expect(react).toHaveBeenCalledTimes(1)
+  } finally {
+    unsubscribe()
+    await act(async () => root.unmount())
+  }
 })

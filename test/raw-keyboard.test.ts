@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { isRawModeExitShortcut, nativePanelState, terminalKeyData } from '../src/panel-core.js'
+import { isRawModeExitShortcut, NATIVE_INPUT_BATCH_CHARS, nativePanelState, terminalKeyData } from '../src/panel-core.js'
 
 type Item = (item: unknown) => boolean
 const key = (value: string, modifiers: Record<string, unknown> = {}) => ({ key: value, ...modifiers })
@@ -84,7 +84,7 @@ describe('opt-in native terminal raw keys', () => {
 })
 
 describe('ordered raw writes through the native panel view', () => {
-  it('keeps rapid keys in invocation order even when the first Host write is pending', async () => {
+  it('starts the first key immediately and coalesces the rest of a burst in invocation order', async () => {
     let release!: () => void
     const order: string[] = []
     const input = vi.fn((request: { text: string }) => {
@@ -100,10 +100,79 @@ describe('ordered raw writes through the native panel view', () => {
       expect(order).toEqual(['a'])
       release()
       await Promise.all([first, arrows, last])
-      expect(order).toEqual(['a', '\x1b[A', '\r'])
-      expect(transport.input).toHaveBeenCalledTimes(3)
-      expect(transport.input.mock.calls.map(call => call[0].id)).toEqual(['terminal-a', 'terminal-a', 'terminal-a'])
+      expect(order).toEqual(['a', '\x1b[A\r'])
+      expect(transport.input).toHaveBeenCalledTimes(2)
+      expect(transport.input.mock.calls.map(call => call[0].id)).toEqual(['terminal-a', 'terminal-a'])
     } finally { panel.dispose() }
+  })
+
+  it('sends an isolated key without waiting for another key or a batching timer', async () => {
+    const input = vi.fn(async () => undefined)
+    const { panel, transport } = await runningPanel(input)
+    try {
+      const first = panel.input('x')
+      expect(transport.input).toHaveBeenCalledTimes(1)
+      expect(input.mock.calls[0][0]).toMatchObject({ text: 'x' })
+      await first
+      expect(transport.input).toHaveBeenCalledTimes(1)
+    } finally { panel.dispose() }
+  })
+
+  it('coalesces each input backlog behind its own pending RPC and settles every caller', async () => {
+    const releases: Array<() => void> = []
+    const input = vi.fn((_request: { text: string }) => new Promise<void>(resolve => { releases.push(resolve) }))
+    const { panel, transport } = await runningPanel(input)
+    try {
+      const first = panel.input('a')
+      const queuedA = panel.input('b')
+      const queuedB = panel.input('c')
+      expect(input.mock.calls.map(call => call[0].text)).toEqual(['a'])
+      releases[0]()
+      await vi.waitFor(() => expect(input).toHaveBeenCalledTimes(2))
+      expect(input.mock.calls.map(call => call[0].text)).toEqual(['a', 'bc'])
+      const nextBacklogA = panel.input('\x1b[D')
+      const nextBacklogB = panel.input('\r')
+      expect(input).toHaveBeenCalledTimes(2)
+      releases[1]()
+      await vi.waitFor(() => expect(input).toHaveBeenCalledTimes(3))
+      expect(input.mock.calls.map(call => call[0].text)).toEqual(['a', 'bc', '\x1b[D\r'])
+      releases[2]()
+      await Promise.all([first, queuedA, queuedB, nextBacklogA, nextBacklogB])
+      expect(transport.input.mock.calls.map(call => call[0])).toEqual([
+        { sessionId: 'session-a', id: 'terminal-a', text: 'a' },
+        { sessionId: 'session-a', id: 'terminal-a', text: 'bc' },
+        { sessionId: 'session-a', id: 'terminal-a', text: '\x1b[D\r' },
+      ])
+    } finally {
+      for (const release of releases) release()
+      panel.dispose()
+    }
+  })
+
+  it('caps coalesced batches without dropping or reordering input', async () => {
+    const releases: Array<() => void> = []
+    const input = vi.fn((_request: { text: string }) => new Promise<void>(resolve => { releases.push(resolve) }))
+    const { panel } = await runningPanel(input)
+    try {
+      const first = panel.input('a')
+      const largeA = 'x'.repeat(NATIVE_INPUT_BATCH_CHARS - 4)
+      const largeB = 'y'.repeat(20)
+      const queuedA = panel.input(largeA)
+      const queuedB = panel.input(largeB)
+      releases[0]()
+      await vi.waitFor(() => expect(input).toHaveBeenCalledTimes(2))
+      expect(input.mock.calls[1][0].text).toBe(largeA)
+      expect(input.mock.calls[1][0].text.length).toBeLessThanOrEqual(NATIVE_INPUT_BATCH_CHARS)
+      releases[1]()
+      await vi.waitFor(() => expect(input).toHaveBeenCalledTimes(3))
+      expect(input.mock.calls[2][0].text).toBe(largeB)
+      releases[2]()
+      await Promise.all([first, queuedA, queuedB])
+      expect(input.mock.calls.map(call => call[0].text).join('')).toBe('a' + largeA + largeB)
+    } finally {
+      for (const release of releases) release()
+      panel.dispose()
+    }
   })
 
   it('stops later queued keys after a write failure instead of sending them out of order', async () => {
