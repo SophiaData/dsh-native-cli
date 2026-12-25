@@ -30,7 +30,7 @@
       ]
     }
   },
-  "description": "Experimental Windows native CLI TUI preview for DSH Web. Its Host registers an empty native-cli-claude, native-cli-codex or native-cli-agy official preset only when that local CLI resolves, to open a real terminal preview; no DSH Agent runtime, tools, shared history or approval audit",
+  "description": "Experimental Windows native CLI TUI preview for DSH Web. Its Host registers an empty native-cli-claude, native-cli-codex or native-cli-agy official preset only when that local CLI resolves, to open a real terminal preview, with an official-sidebar finder for hidden native preview Sessions; no DSH Agent runtime, tools, shared history or approval audit",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/SophiaData/dsh-native-cli.git"

@@ -4,6 +4,7 @@ import { createConversationSurfaceLayout, createNativeConversationSurface } from
 import { createNativeFilesSidebar } from '../src/native-files-sidebar.js'
 import { NATIVE_MAIN_PANEL_ID } from '../src/session-cli-mode.js'
 import { apply as applyPanel } from '../src/panel-mount.js'
+import { NativeSessionFinder } from '../src/native-session-finder.js'
 
 const tick = (ms = 0) => new Promise(resolve => setTimeout(resolve, ms))
 
@@ -181,10 +182,11 @@ describe('native terminal official sidebar wiring', () => {
       list: vi.fn(async () => ({ ok: true, value: [row] })), launch: vi.fn(), input: vi.fn(), resize: vi.fn(),
       close: vi.fn(), stream: vi.fn(),
     }
+    const openSession = vi.fn()
     const ctx = {
       remote: { $mount: vi.fn(async () => vi.fn()) },
       sessions: { list: sessions },
-      get: (key: string) => ({ 'remote.nativeTerminals': service, layout, sidebarRight } as Record<string, any>)[key],
+      get: (key: string) => ({ 'remote.nativeTerminals': service, layout, sidebarRight, uiWorkspace: { openSession } } as Record<string, any>)[key],
       slots: {
         register: vi.fn((options: any, component: any) => {
           const dispose = vi.fn()
@@ -209,6 +211,13 @@ describe('native terminal official sidebar wiring', () => {
     expect(sidebarRight.openTab).toHaveBeenCalledTimes(1)
     expect(sidebarRight.openTab).toHaveBeenCalledWith('files')
     expect(typeof conversation?.component).toBe('function')
+    const finder = registrations.find(entry => entry.options.name === 'sidebar.footer.action')
+    expect(finder?.options).toEqual({ name: 'sidebar.footer.action', id: 'native-cli-session-finder', order: 20 })
+    const finderElement = finder!.component({ wide: true })
+    expect(finderElement.type).toBe(NativeSessionFinder)
+    expect(finderElement.props.wide).toBe(true)
+    finderElement.props.openSession('session-hidden')
+    expect(openSession).toHaveBeenCalledWith('session-hidden')
 
     // Choosing the ordinary Agent preset removes only our shadow entry; the
     // shipped Conversation occupant below it becomes visible again.

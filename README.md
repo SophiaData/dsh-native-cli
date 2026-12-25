@@ -26,6 +26,7 @@ dsh plugin --profile desktop remove @sophiadata-ai/dsh-native-cli
 - 高频输入的首键立即发送；上一笔写入未确认期间的后续按键按原顺序合批，减少连续敲键、长按退格时的往返排队。终端输出通过直连订阅交给 xterm 拉取，不再为每个输出块触发 React 重渲染；旧订阅消费者仍可回退接收输出通知。
 - 当前会话归属、切换/回收确认、按会话保存的失败提示与显式重试；健康界面不添加永久工具栏。
 - 原生终端会话接入 DSH 官方右侧文件栏：进入原生会话时通过 DSH 自己的 `files` 页打开目录树/搜索/预览侧栏，切回普通 Agent 会话时恢复官方对话；不新增或替代 DSH 的文件管理界面。官方 `files` 页本身是只读浏览/预览，不提供新建、重命名、编辑或删除文件。
+- 找回被隐藏的原生会话：DSH 只显示当前一条空白新会话，所以切走或关闭原生终端视图后，原会话不会出现在常规列表里。插件发现同一账号仍有非当前、未归档的 `native-cli-*` 空白会话时，才在官方侧栏底部显示“原生终端会话”入口；无隐藏会话时不渲染。点选通过 DSH 公开的 `uiWorkspace.openSession` 回到精确的 Session：Host 仍保留该终端时继续显示同一个真实运行中终端；终端已结束或宿主重启后则按该会话的原生预设启动本机 CLI。入口只读取公开会话清单的预设、目录、时间与 Host 终端状态，不读取或展示终端内容，不伪造 DSH 消息、标题或非空状态。
 - 原生终端剪贴板：`Ctrl+Shift+C` / `Ctrl+Insert`（macOS `⌘C`）复制选区，`Ctrl+Shift+V` / `Shift+Insert`（macOS `⌘V`）粘贴；`Ctrl+C` 仍交给 CLI 中断。
 - 本地查找：`Ctrl+Shift+F`（macOS `⌘F`）打开，支持自动折行与中文宽字符，`Enter` / `Shift+Enter` 前后跳转，`Esc` 关闭并归还终端焦点。查找只操作本地 xterm 选区，不向 PTY 发送查询。
 
@@ -35,5 +36,6 @@ dsh plugin --profile desktop remove @sophiadata-ai/dsh-native-cli
 - 当前只加载 Windows 原生 PTY 适配；其他平台的交互适配尚未验证。
 - 不读取、复制或输出 CLI 凭据，不写入真实凭据测试数据；沿用各 CLI 自己的本机配置与权限策略。
 - 不是把 DSH Agent 的执行循环换成 CLI；这类会话运行时接管需要额外的上游公开接口。
+- native-cli 会话在 DSH 中始终是 blank、无标题的终端容器，真正对话在 CLI 自己的本机历史里；找回入口只是让该容器会话重新可见和打开，不会把原 CLI 对话文本导入 DSH，也不自动续接已结束的 CLI 对话。不要在插件仍持有运行中终端时反复重装/热重载，更新会释放旧终端进程。
 
 完整验证范围与已知未实机项目见仓库中的 [verification.md](https://github.com/SophiaData/dsh-native-cli/blob/main/docs/verification.md)（分支构建可能对应相应提交的文档）。

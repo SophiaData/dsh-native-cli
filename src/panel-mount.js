@@ -8,6 +8,7 @@ import { NATIVE_MAIN_PANEL_ID, createNativeCliVisibility } from './session-cli-m
 import { createNativePresetDriver, createNativePresetFailures } from './preset-cli-driver.js'
 import { createConversationSurfaceLayout, createNativeConversationSurface } from './native-conversation-surface.js'
 import { createNativeFilesSidebar } from './native-files-sidebar.js'
+import { NativeSessionFinder } from './native-session-finder.js'
 
 // Injected by the official Client Cordis composition. browser-entry.js only
 // defines the loopback transport for an authenticated disposable preview.
@@ -118,6 +119,7 @@ export async function apply(ctx) {
     const sessions = ctx.sessions ?? ctx.get?.('sessions')
     const layout = ctx.get('layout')
     const sidebarRight = ctx.get?.('sidebarRight')
+    const uiWorkspace = ctx.get?.('uiWorkspace')
     let surface
     let filesSidebar
     if (typeof ctx.slots?.register === 'function' && sidebarRight && typeof sidebarRight.openTab === 'function'
@@ -136,6 +138,17 @@ export async function apply(ctx) {
       visibility = createNativeCliVisibility({ sessions, inventory, layout, failures })
     }
     disposers.push(ctx.effect(() => () => visibility.dispose(), 'native-cli: follow the owning session'))
+    if (sessions && uiWorkspace && typeof uiWorkspace.openSession === 'function'
+      && typeof ctx.slots?.inject === 'function' && typeof ctx.slots.register === 'function') {
+      // Only contributes when DSH's own Session list contains native previews
+      // hidden as blank non-current rows. Navigation stays in the public API.
+      disposers.push(ctx.slots.inject('sidebar.footer.action', () => ctx.slots.register({
+        name: 'sidebar.footer.action', id: 'native-cli-session-finder', order: 20,
+      }, props => React.createElement(NativeSessionFinder, {
+        wide: props?.wide !== false, sessions, inventory,
+        workspaces: ctx.get?.('workspaces'), openSession: sessionId => uiWorkspace.openSession(sessionId),
+      }))))
+    }
     presetDriver = createNativePresetDriver({ sessions, inventory, createNative, revealNative: revealNativeSession, failures })
     disposers.push(ctx.effect(() => () => presetDriver.dispose(), 'native-cli: follow the official preset'))
     // Unmount detaches observations and revokes this mount's leases. Do not
