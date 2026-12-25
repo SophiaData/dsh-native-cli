@@ -6,9 +6,28 @@ export const presets = Object.freeze([
   { id: 'claude', name: 'Claude' }, { id: 'codex', name: 'Codex' }, { id: 'agy', name: 'Agy' },
 ])
 
-/** Normal per-key writes stay tiny. Only a backlog formed behind an in-flight
- *  RPC is appended, and never past the transport's UTF-16 string budget. */
+/** UTF-16 code-unit budget for one ordered input batch. Normal per-key writes
+ *  stay tiny; a backlog behind an in-flight RPC is appended up to this budget,
+ *  and a single oversized write is split so every RPC obeys the same limit. */
 export const NATIVE_INPUT_BATCH_CHARS = 64 * 1024
+
+/** Split one input string without dropping text or separating a UTF-16 surrogate pair. */
+export function splitNativeInput(text, limit = NATIVE_INPUT_BATCH_CHARS) {
+  if (typeof text !== 'string') throw new TypeError('终端输入必须是文本')
+  if (!Number.isInteger(limit) || limit < 2) throw new RangeError('终端输入批次上限无效')
+  const chunks = []
+  for (let start = 0; start < text.length;) {
+    let end = Math.min(text.length, start + limit)
+    if (end < text.length) {
+      const previous = text.charCodeAt(end - 1)
+      const next = text.charCodeAt(end)
+      if (previous >= 0xD800 && previous <= 0xDBFF && next >= 0xDC00 && next <= 0xDFFF) end -= 1
+    }
+    chunks.push(text.slice(start, end))
+    start = end
+  }
+  return chunks
+}
 
 /** Read-only encoder for a browser's native screen buffer. This does not
  *  execute escape sequences or claim semantic terminal state. Host owns PTY. */
@@ -528,15 +547,23 @@ export function nativePanelState({ transport, sessionId }) {
       const epoch = inputEpoch
       // The first key starts immediately. Keys produced while an RPC is in
       // flight join one ordered backlog batch, so a burst costs one round trip
-      // instead of one per character. A new operation resets the epoch and
-      // settles abandoned promises without sending their bytes.
+      // instead of one per character. A single large write is split first and
+      // its promise settles only with the chunk carrying its final code unit.
+      // A new operation resets the epoch and settles abandoned promises
+      // without sending their bytes.
+      const chunks = splitNativeInput(text)
+      if (chunks.length === 0) return Promise.resolve()
       return new Promise(resolve => {
-        const last = inputBatches[inputBatches.length - 1]
-        if (last && last.text.length + text.length <= NATIVE_INPUT_BATCH_CHARS) {
-          last.text += text
-          last.waiters.push(resolve)
-        } else {
-          inputBatches.push({ text, waiters: [resolve] })
+        for (let index = 0; index < chunks.length; index += 1) {
+          const chunk = chunks[index]
+          const final = index === chunks.length - 1
+          const last = inputBatches[inputBatches.length - 1]
+          if (last && last.text.length + chunk.length <= NATIVE_INPUT_BATCH_CHARS) {
+            last.text += chunk
+            if (final) last.waiters.push(resolve)
+          } else {
+            inputBatches.push({ text: chunk, waiters: final ? [resolve] : [] })
+          }
         }
         if (inputRunning) return
         inputRunning = true

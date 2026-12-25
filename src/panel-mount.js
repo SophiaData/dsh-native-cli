@@ -81,7 +81,7 @@ export async function apply(ctx) {
     }
     const invalidation = state.invalidation.signal
     return new Proxy(state.view(), { get(target, key, receiver) {
-      if (mountRetired) return key === 'subscribe' ? () => () => {} : () => undefined
+      if (mountRetired) return key === 'subscribe' || key === 'subscribeOutput' ? () => () => {} : () => undefined
       const value = Reflect.get(target, key, receiver)
       if (key === 'dispose') return value
       return (...args) => {
@@ -120,6 +120,7 @@ export async function apply(ctx) {
     const layout = ctx.get('layout')
     const sidebarRight = ctx.get?.('sidebarRight')
     const uiWorkspace = ctx.get?.('uiWorkspace')
+    const workspaces = ctx.get?.('workspaces')
     let surface
     let filesSidebar
     if (typeof ctx.slots?.register === 'function' && sidebarRight && typeof sidebarRight.openTab === 'function'
@@ -139,6 +140,7 @@ export async function apply(ctx) {
     }
     disposers.push(ctx.effect(() => () => visibility.dispose(), 'native-cli: follow the owning session'))
     if (sessions && uiWorkspace && typeof uiWorkspace.openSession === 'function'
+      && typeof workspaces?.list?.getSnapshot === 'function' && typeof workspaces.list.subscribe === 'function'
       && typeof ctx.slots?.inject === 'function' && typeof ctx.slots.register === 'function') {
       // Only contributes when DSH's own Session list contains native previews
       // hidden as blank non-current rows. Navigation stays in the public API.
@@ -146,7 +148,7 @@ export async function apply(ctx) {
         name: 'sidebar.footer.action', id: 'native-cli-session-finder', order: 20,
       }, props => React.createElement(NativeSessionFinder, {
         wide: props?.wide !== false, sessions, inventory,
-        workspaces: ctx.get?.('workspaces'), openSession: sessionId => uiWorkspace.openSession(sessionId),
+        workspaces, openSession: sessionId => uiWorkspace.openSession(sessionId),
       }))))
     }
     presetDriver = createNativePresetDriver({ sessions, inventory, createNative, revealNative: revealNativeSession, failures })

@@ -169,11 +169,15 @@ export function NativeSessionFinder({ wide = true, sessions, inventory, workspac
   const subscribeArchived = React.useCallback(listener => workspaceList?.subscribe?.(listener) ?? (() => {}), [workspaceList])
   const getArchived = React.useCallback(() => workspaceList?.getSnapshot?.()?.archivedSessionIds ?? EMPTY_ARCHIVED, [workspaceList])
   const archivedIds = React.useSyncExternalStore(subscribeArchived, getArchived)
-  const hidden = React.useMemo(() => hiddenNativeSessions(sessionSnapshot, archivedIds), [sessionSnapshot, archivedIds])
+  const hasArchiveSource = typeof workspaceList?.getSnapshot === 'function' && typeof workspaceList.subscribe === 'function'
+  const hidden = React.useMemo(() => hasArchiveSource ? hiddenNativeSessions(sessionSnapshot, archivedIds) : [],
+    [hasArchiveSource, sessionSnapshot, archivedIds])
   const [open, setOpen] = React.useState(false)
   const [anchor, setAnchor] = React.useState(undefined)
   const [error, setError] = React.useState('')
-  const [form, setForm] = React.useState(wide ? 'label' : 'icon')
+  // Start compact: a wide labelled row is admitted only after the shared
+  // footer lane is measured in a layout effect before paint.
+  const [form, setForm] = React.useState('icon')
   const rootRef = React.useRef(null)
   const triggerRef = React.useRef(null)
   const panelRef = React.useRef(null)

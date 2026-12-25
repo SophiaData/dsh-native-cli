@@ -108,6 +108,11 @@ async function mountFinder(overrides: Record<string, unknown> = {}, rows: any[] 
 }
 
 describe('official sidebar footer native session finder', () => {
+  it('does not treat archived candidates as recoverable without the archive authority', async () => {
+    const { container } = await mountFinder({ workspaces: undefined })
+    expect(container.querySelector('[data-native-cli-session-finder]')).toBeNull()
+  })
+
   it('renders nothing while every native preview is current, nonblank, or archived', async () => {
     const { container, sessions, workspaces } = await mountFinder()
     await act(async () => {

@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
-import { isRawModeExitShortcut, NATIVE_INPUT_BATCH_CHARS, nativePanelState, terminalKeyData } from '../src/panel-core.js'
+import {
+  isRawModeExitShortcut, NATIVE_INPUT_BATCH_CHARS, nativePanelState, splitNativeInput, terminalKeyData,
+} from '../src/panel-core.js'
 
 type Item = (item: unknown) => boolean
 const key = (value: string, modifiers: Record<string, unknown> = {}) => ({ key: value, ...modifiers })
@@ -173,6 +175,108 @@ describe('ordered raw writes through the native panel view', () => {
       for (const release of releases) release()
       panel.dispose()
     }
+  })
+
+  it('splits input on UTF-16 code-point boundaries and rejects an unusable batch limit', () => {
+    expect(splitNativeInput('')).toEqual([])
+    const text = 'ab😀cd😀ef'
+    const pieces = splitNativeInput(text, 3)
+    expect(pieces).toEqual(['ab', '😀c', 'd😀', 'ef'])
+    expect(pieces.join('')).toBe(text)
+    for (const piece of pieces) {
+      expect(piece.length).toBeGreaterThan(0)
+      expect(piece.length).toBeLessThanOrEqual(3)
+      const first = piece.charCodeAt(0)
+      const last = piece.charCodeAt(piece.length - 1)
+      expect(first >= 0xDC00 && first <= 0xDFFF).toBe(false)
+      expect(last >= 0xD800 && last <= 0xDBFF).toBe(false)
+    }
+    expect(() => splitNativeInput('x', 1)).toThrow(RangeError)
+    expect(() => splitNativeInput(42 as any)).toThrow(TypeError)
+  })
+
+  it('splits a single oversized input immediately and resolves it only after its final bounded write', async () => {
+    const releases: Array<() => void> = []
+    const input = vi.fn((_request: { text: string }) => new Promise<void>(resolve => { releases.push(resolve) }))
+    const { panel } = await runningPanel(input)
+    try {
+      const firstPart = 'x'.repeat(NATIVE_INPUT_BATCH_CHARS)
+      let settled = false
+      const pending = panel.input(firstPart + '\r').then(() => { settled = true })
+      expect(input).toHaveBeenCalledTimes(1)
+      expect(input.mock.calls[0][0].text).toBe(firstPart)
+      releases[0]()
+      await vi.waitFor(() => expect(input).toHaveBeenCalledTimes(2))
+      expect(input.mock.calls[1][0].text).toBe('\r')
+      expect(settled).toBe(false)
+      releases[1]()
+      await pending
+      expect(settled).toBe(true)
+      expect(input.mock.calls.map(call => call[0].text)).toEqual([firstPart, '\r'])
+      expect(input.mock.calls.every(call => call[0].text.length <= NATIVE_INPUT_BATCH_CHARS)).toBe(true)
+    } finally {
+      for (const release of releases) release()
+      panel.dispose()
+    }
+  })
+
+  it('merges fresh keys into the tail of a split write and keeps every waiter pending until that batch is sent', async () => {
+    const releases: Array<() => void> = []
+    const input = vi.fn((_request: { text: string }) => new Promise<void>(resolve => { releases.push(resolve) }))
+    const { panel } = await runningPanel(input)
+    try {
+      const first = panel.input('a')
+      const large = 'x'.repeat(NATIVE_INPUT_BATCH_CHARS + 5)
+      let largeDone = false
+      let endingDone = false
+      const pendingLarge = panel.input(large).then(() => { largeDone = true })
+      const pendingEnding = panel.input('END').then(() => { endingDone = true })
+      expect(input.mock.calls.map(call => call[0].text)).toEqual(['a'])
+      releases[0]()
+      await vi.waitFor(() => expect(input).toHaveBeenCalledTimes(2))
+      expect(input.mock.calls[1][0].text).toBe('x'.repeat(NATIVE_INPUT_BATCH_CHARS))
+      expect(largeDone).toBe(false)
+      expect(endingDone).toBe(false)
+      releases[1]()
+      await vi.waitFor(() => expect(input).toHaveBeenCalledTimes(3))
+      expect(input.mock.calls[2][0].text).toBe('xxxxxEND')
+      expect(largeDone).toBe(false)
+      expect(endingDone).toBe(false)
+      releases[2]()
+      await Promise.all([first, pendingLarge, pendingEnding])
+      expect(largeDone).toBe(true)
+      expect(endingDone).toBe(true)
+      expect(input.mock.calls.map(call => call[0].text).join('')).toBe('a' + large + 'END')
+      expect(input.mock.calls.every(call => call[0].text.length <= NATIVE_INPUT_BATCH_CHARS)).toBe(true)
+    } finally {
+      for (const release of releases) release()
+      panel.dispose()
+    }
+  })
+
+  it('abandons remaining slices after a mid-write failure, settles the waiter, and keeps input paused', async () => {
+    let release!: () => void
+    let reject!: (error: Error) => void
+    let calls = 0
+    const input = vi.fn((_request: { text: string }) => new Promise<void>((resolve, fail) => {
+      calls += 1
+      if (calls === 1) release = resolve
+      else reject = fail
+    }))
+    const { panel } = await runningPanel(input)
+    try {
+      const pending = panel.input('x'.repeat(NATIVE_INPUT_BATCH_CHARS * 2 + 4))
+      expect(input).toHaveBeenCalledTimes(1)
+      release()
+      await vi.waitFor(() => expect(input).toHaveBeenCalledTimes(2))
+      expect(input.mock.calls[1][0].text.length).toBe(NATIVE_INPUT_BATCH_CHARS)
+      reject(new Error('chunk write failed'))
+      await pending
+      expect(input).toHaveBeenCalledTimes(2)
+      expect(panel.getSnapshot()).toMatchObject({ phase: 'running', inputPaused: true, inputError: 'chunk write failed' })
+      await panel.input('blocked after failure')
+      expect(input).toHaveBeenCalledTimes(2)
+    } finally { panel.dispose() }
   })
 
   it('stops later queued keys after a write failure instead of sending them out of order', async () => {

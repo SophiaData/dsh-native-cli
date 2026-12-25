@@ -183,10 +183,11 @@ describe('native terminal official sidebar wiring', () => {
       close: vi.fn(), stream: vi.fn(),
     }
     const openSession = vi.fn()
+    const workspaces = { list: observable({ archivedSessionIds: [] as string[] }) }
     const ctx = {
       remote: { $mount: vi.fn(async () => vi.fn()) },
       sessions: { list: sessions },
-      get: (key: string) => ({ 'remote.nativeTerminals': service, layout, sidebarRight, uiWorkspace: { openSession } } as Record<string, any>)[key],
+      get: (key: string) => ({ 'remote.nativeTerminals': service, layout, sidebarRight, uiWorkspace: { openSession }, workspaces } as Record<string, any>)[key],
       slots: {
         register: vi.fn((options: any, component: any) => {
           const dispose = vi.fn()
